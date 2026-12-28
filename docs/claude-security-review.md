@@ -10,19 +10,49 @@ Use an Anthropic workspace spending limit. The workflow's 50-minute job limit an
 
 ## Behavior
 
-Review non-draft, same-repository PRs whose authors currently have repository write access. Forks, bots, and authors without write access skip. The gate checks current permissions because webhook author-association metadata can be stale. The upstream reviewer is not hardened against prompt injection; internal PRs containing copied external code still require human judgment.
+Review same-repository PRs by human authors with current write access, including
+drafts. The ruleset triggers on open, reopen and synchronize. GitHub ignores
+event filters such as `ready_for_review` here. Changing scope does not scan open
+PRs until the next trigger. New pushes cancel superseded runs. Synchronize waits
+90 seconds before checking the live PR head and author permission.
 
-Ruleset workflows run on opened, synchronized, and reopened PRs; GitHub ignores event-type filters, including `ready_for_review`. After marking a draft ready, push a commit or reopen the PR to trigger review. Cancel obsolete runs and review every revision; upstream otherwise scans only once per PR. Missing credentials emit an explicit skipped-review warning. Missing, malformed, error, and explicitly incomplete scanner results fail the job rather than reporting a clean review.
+Open, reopen and manual reruns request a full review. On pushes, the workflow
+checks GitHub artifact metadata for a successful full review of this PR with
+the same merge base, workflow and reusable workflow revision. It never loads
+code or data from the artifact. Missing or expired evidence, rewritten history,
+sensitive paths, binary changes, large deltas and decision errors request a
+full review. Otherwise Haiku 5.5 sees the PR file inventory and the entire diff
+since that full review. Only an explicit SKIP can suppress the reviewer. Skipped
+and cancelled pushes do not advance the baseline.
 
-The workflow uses GitHub-hosted runners, read-only contents access, PR-comment permission, and checkout without persisted credentials. Findings and debug artifacts are retained for seven days. Review Actions log/artifact access accordingly.
+Full reviews run Sonnet 5 against the cumulative PR with read-only file tools.
+The CLI stops at an estimated $2 per invocation. This can overshoot on a single
+request. A context overflow can start a second invocation without the inline
+diff. Other failures and budget stops fail the advisory job. The workflow keeps
+upstream rule-based exclusions and disables the extra model filter. Treat model
+output as advisory, especially for PRs containing untrusted text.
+
+## Compare decisions
+
+Set repository Actions variable `SECURITY_REVIEW_SHADOW=true` to run one full
+review even for a SKIP. These extra reviews leave the decision baseline unchanged.
+Remove the variable to resume skipping. The pinned workflow grants read access
+to Actions metadata and repository contents and write access to PR comments.
+
+Each routed run keeps `metrics.json` for 30 days. Findings and scanner logs
+remain available for seven days. In a shadow cohort, add reviewer estimates for
+the baseline. For gated cost add gate estimates and reviewer estimates only
+where the decision was not SKIP. Count confirmed unique issues by PR and root
+cause, and check whether each was found before merge on a retained review.
+A finding count alone cannot establish precision. Keep incomplete runs separate
+and reconcile estimates with provider billing, including cancelled calls.
 
 ## Maintenance
 
-The reusable workflow, upstream action, and checkout are pinned to commits. Upstream still installs floating Python dependencies and the latest Claude Code CLI; the action pin does not pin those dependencies. Review central changes and update the organization ruleset workflow pin deliberately.
-
-Target all repositories through the organization ruleset so future repositories are included automatically. Target all branches only while using Evaluate mode. Active mode would enforce completion and block direct pushes; do not enable it without narrowing branch targets and deciding the desired merge policy. Exclude repositories through ruleset targeting to disable review. Actions must be enabled and the organization secret must be accessible to each target repository. Changing ruleset targets does not retroactively scan existing PRs; their next synchronize or reopen event triggers review.
-
-The pilot detected command injection and left the argument-list control unflagged. Upstream currently validates its optional false-positive filter against a retired Haiku model, so that filter disables itself and retains findings. Primary Claude analysis and hard exclusions still run; expect more false positives until upstream fixes its validation call.
+Keep repository IDs aligned with the reviewed scope and leave the organization
+ruleset in Evaluate mode. Actions and the dedicated secret must be available
+in each selected repository. The checkout, scanner, CLI and reusable workflow
+are pinned. The scanner still installs floating Python dependencies.
 
 ## Large pull requests
 

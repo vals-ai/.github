@@ -7,6 +7,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
   pull-requests: write
 
@@ -16,17 +17,27 @@ jobs:
       github.event_name == 'pull_request' &&
       github.repository_owner == 'vals-ai' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.type != 'Bot' &&
-      !github.event.pull_request.draft
+      github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
+      - name: Wait for rapid pushes to settle
+        if: github.event.action == 'synchronize'
+        run: sleep 90
+
       - name: Verify current author write access
         id: trust
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'select(.state == "open") | .head.sha')
+          if [ "$current" != "$PR_HEAD" ]; then
+            echo 'Security review skipped because the PR closed or the revision changed.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           trusted=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$PR_AUTHOR/permission" --jq '.user.permissions.push == true')
           echo "trusted=$trusted" >> "$GITHUB_OUTPUT"
           if [ "$trusted" != 'true' ]; then
@@ -42,9 +53,8 @@ jobs:
           if [ -n "$REVIEW_KEY" ]; then
             echo 'available=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Security review is not configured: ANTHROPIC_SECURITY_REVIEW_API_KEY is missing.'
-            echo 'Security review skipped: the dedicated Anthropic credential has not been configured. This is not a clean security result.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::error::Security review could not run because the dedicated API key is missing.'
+            exit 1
           fi
 
       - name: Check out the exact PR revision
@@ -56,8 +66,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check out the pinned scanner
+      - name: Check out the reviewed Git diff adapter
         if: steps.credential.outputs.available == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: vals-ai/.github
+          ref: b211b6237db0840e3499cb39ff6ded04258b7445
+          path: .security-review-tools
+          persist-credentials: false
+
+      - name: Decide whether to review the full pull request
+        if: steps.credential.outputs.available == 'true'
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_KEY: ${{ secrets.ANTHROPIC_SECURITY_REVIEW_API_KEY }}
+          SHADOW: ${{ vars.SECURITY_REVIEW_SHADOW == 'true' }}
+        run: python3 -I .security-review-tools/.github/security-review/route.py
+
+      - name: Check out the pinned scanner
+        if: steps.route.outputs.full == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: anthropics/claude-code-security-review
@@ -65,28 +93,21 @@ jobs:
           path: .security-review-action
           persist-credentials: false
 
-      - name: Check out the reviewed Git diff adapter
-        if: steps.credential.outputs.available == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: vals-ai/.github
-          ref: 9e0a026c864463ec8bfc949f55d792c1a2d23121
-          path: .security-review-tools
-          persist-credentials: false
-
       - name: Apply the Git diff adapter to the pinned scanner
-        if: steps.credential.outputs.available == 'true'
+        if: steps.route.outputs.full == 'true'
         run: |
           git -C .security-review-action apply --check "$GITHUB_WORKSPACE/.security-review-tools/.github/security-review/local-diff.patch"
           git -C .security-review-action apply "$GITHUB_WORKSPACE/.security-review-tools/.github/security-review/local-diff.patch"
           cp .security-review-tools/.github/security-review/local_diff.py .security-review-action/local_diff.py
 
       - name: Prepare finding write-up limits
-        if: steps.credential.outputs.available == 'true'
+        if: steps.route.outputs.full == 'true'
         env:
           STYLE_FILE: ${{ runner.temp }}/security-review-style.txt
         run: |
           cat > "$STYLE_FILE" <<'STYLE'
+          Flag package downloads or installs introduced or changed by the PR/commit when their actual install path does not enforce a minimum package release age of 7 days, including transitive dependencies; version pins alone do not satisfy this policy.
+
           **Finding write-up limits (output style, not a vulnerability category):**
 
           Each field is rendered verbatim into a pull request comment. Keep them tight.
@@ -98,7 +119,7 @@ jobs:
           STYLE
 
       - name: Review changes
-        if: steps.credential.outputs.available == 'true'
+        if: steps.route.outputs.full == 'true'
         uses: ./.security-review-action
         env:
           SECURITY_REVIEW_REPO_PATH: ${{ github.workspace }}/source
@@ -106,7 +127,7 @@ jobs:
           SECURITY_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         with:
           claude-api-key: ${{ secrets.ANTHROPIC_SECURITY_REVIEW_API_KEY }}
-          claude-model: claude-opus-5
+          claude-model: claude-sonnet-5
           comment-pr: 'true'
           upload-results: 'true'
           run-every-commit: 'true'
@@ -114,13 +135,14 @@ jobs:
           custom-security-scan-instructions: ${{ runner.temp }}/security-review-style.txt
 
       - name: Verify the scanner completed
-        if: steps.credential.outputs.available == 'true'
+        id: verified
+        if: steps.route.outputs.full == 'true'
         run: |
           if ! jq -e '
             type == "object" and
             (.error == null) and
             (.findings | type == "array") and
-            (.analysis_summary.review_completed != false) and
+            (.analysis_summary.review_completed == true) and
             (.filtering_summary | type == "object")
           ' claudecode-results.json > /dev/null; then
             echo '::error::Security analysis did not complete. Inspect the scanner logs; this is not a clean security result.'
@@ -128,3 +150,29 @@ jobs:
           fi
           count=$(jq '.findings | length' claudecode-results.json)
           printf 'Security review completed with %s finding(s). Findings are advisory; inspect the PR comments and security-review-results artifact.\n' "$count" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record review cost and outcome
+        if: always() && steps.route.outcome == 'success'
+        env:
+          VERIFIED: ${{ steps.verified.outcome }}
+        run: |
+          if [ "$VERIFIED" = success ]; then
+            jq '{findings: (.findings | length)}' claudecode-results.json > count.json
+          else
+            echo '{"findings":null}' > count.json
+          fi
+          touch review-usage.jsonl
+          jq --slurpfile usage review-usage.jsonl --slurpfile count count.json \
+            --arg outcome "$VERIFIED" '. + $count[0] + {verification: $outcome, reviewer: $usage}' \
+            decision.json > metrics.json
+          jq -r '"Gate estimate (USD) \(.gate_estimated_usd // "n/a"). Reviewer estimate (USD) \([.reviewer[].estimated_usd] | add // "n/a")."' metrics.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save metrics and mark completed full reviews
+        if: always() && steps.route.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.verified.outcome == 'success' && steps.route.outputs.decision != 'skip' && steps.route.outputs.marker || 'security-review-metrics' }}
+          path: metrics.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
