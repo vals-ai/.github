@@ -63,7 +63,95 @@
      
      def _is_excluded(self, filepath: str) -> bool:
          """Check if a file should be excluded based on directory patterns."""
-@@ -387,7 +406,11 @@
+@@ -225,62 +244,32 @@
+                 'claude',
+                 '--output-format', 'json',
+                 '--model', DEFAULT_CLAUDE_MODEL,
+-                '--disallowed-tools', 'Bash(ps:*)'
++                '--print', '--bare', '--restricted', '--strict-mcp-config',
++                '--tools', 'Read,Grep,Glob', '--max-budget-usd', '2',
+             ]
+-            
+-            # Run Claude Code with retry logic
+-            NUM_RETRIES = 3
+-            for attempt in range(NUM_RETRIES):
+-                result = subprocess.run(
+-                    cmd,
+-                    input=prompt,  # Pass prompt via stdin
+-                    cwd=repo_dir,
+-                    capture_output=True,
+-                    text=True,
+-                    timeout=self.timeout_seconds
+-                )
+-                
+-                if result.returncode != 0:
+-                    if attempt == NUM_RETRIES - 1:
+-                        error_details = f"Claude Code execution failed with return code {result.returncode}\n"
+-                        error_details += f"Stderr: {result.stderr}\n"
+-                        error_details += f"Stdout: {result.stdout[:500]}..."  # First 500 chars
+-                        return False, error_details, {}
+-                    else:
+-                        time.sleep(5*attempt)
+-                        # Note: We don't do exponential backoff here to keep the runtime reasonable
+-                        continue  # Retry
+-                
+-                # Parse JSON output
+-                success, parsed_result = parse_json_with_fallbacks(result.stdout, "Claude Code output")
+-                
+-                if success:
+-                    # Check for "Prompt is too long" error that should trigger retry without diff
+-                    if (isinstance(parsed_result, dict) and 
+-                        parsed_result.get('type') == 'result' and 
+-                        parsed_result.get('subtype') == 'success' and
+-                        parsed_result.get('is_error') and
+-                        parsed_result.get('result') == 'Prompt is too long'):
+-                        return False, "PROMPT_TOO_LONG", {}
+-                    
+-                    # Check for error_during_execution that should trigger retry
+-                    if (isinstance(parsed_result, dict) and 
+-                        parsed_result.get('type') == 'result' and 
+-                        parsed_result.get('subtype') == 'error_during_execution' and
+-                        attempt == 0):
+-                        continue  # Retry
+-                    
+-                    # Extract security findings
+-                    parsed_results = self._extract_security_findings(parsed_result)
+-                    return True, "", parsed_results
+-                else:
+-                    if attempt == 0:
+-                        continue  # Retry once
+-                    else:
+-                        return False, "Failed to parse Claude output", {}
+-            
+-            return False, "Unexpected error in retry logic", {}
+-            
++            result = subprocess.run(
++                cmd, input=prompt, cwd=repo_dir, capture_output=True, text=True,
++                env={k: v for k, v in os.environ.items() if k != 'GITHUB_TOKEN'},
++                timeout=self.timeout_seconds,
++            )
++            success, parsed = parse_json_with_fallbacks(result.stdout, "Claude Code output")
++            if not success or not isinstance(parsed, dict):
++                return False, "Failed to parse Claude output", {}
++
++            with (Path(os.environ['GITHUB_WORKSPACE']) / 'review-usage.jsonl').open('a') as usage:
++                print(json.dumps({
++                    'model': DEFAULT_CLAUDE_MODEL,
++                    'estimated_usd': parsed.get('total_cost_usd'),
++                    'turns': parsed.get('num_turns'),
++                    'subtype': parsed.get('subtype'),
++                }), file=usage)
++
++            if parsed.get('is_error') and str(parsed.get('result')).startswith('Prompt is too long'):
++                return False, "PROMPT_TOO_LONG", {}
++            if result.returncode or parsed.get('is_error') or parsed.get('subtype') != 'success':
++                return False, f"Claude Code review failed ({parsed.get('subtype')})", {}
++            return True, "", self._extract_security_findings(parsed)
++
+         except subprocess.TimeoutExpired:
+             return False, f"Claude Code execution timed out after {self.timeout_seconds // 60} minutes", {}
+         except Exception as e:
+@@ -387,7 +376,11 @@
          raise ConfigurationError(f'Failed to initialize GitHub client: {str(e)}')
      
      try:
@@ -78,6 +166,24 @@
          
 --- a/action.yml
 +++ b/action.yml
+@@ -168,7 +168,7 @@
+         echo "::group::Install Deps"
+         if [ "${{ steps.claudecode-check.outputs.enable_claudecode }}" == "true" ]; then
+           pip install -r "$ACTION_PATH/claudecode/requirements.txt"
+-          npm install -g @anthropic-ai/claude-code
++          npm install -g @anthropic-ai/claude-code@2.1.353
+         fi
+         sudo apt-get update && sudo apt-get install -y jq
+         echo "::endgroup::"
+@@ -182,7 +182,7 @@
+         GITHUB_REPOSITORY: ${{ github.repository }}
+         PR_NUMBER: ${{ github.event.pull_request.number }}
+         ANTHROPIC_API_KEY: ${{ inputs.claude-api-key }}
+-        ENABLE_CLAUDE_FILTERING: 'true' 
++        ENABLE_CLAUDE_FILTERING: 'false'
+         EXCLUDE_DIRECTORIES: ${{ inputs.exclude-directories }}
+         FALSE_POSITIVE_FILTERING_INSTRUCTIONS: ${{ inputs.false-positive-filtering-instructions }}
+         CUSTOM_SECURITY_SCAN_INSTRUCTIONS: ${{ inputs.custom-security-scan-instructions }}
 @@ -217,7 +217,7 @@
          export CLAUDE_TIMEOUT="$CLAUDECODE_TIMEOUT"
          

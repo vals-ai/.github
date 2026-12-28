@@ -280,7 +280,14 @@ def initialize_scanner(
         for node in ast.parse(target.read_text()).body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in selected_names
     ]
+
+    def parse_json(text: str, _context: str) -> tuple[bool, Any]:
+        return True, json.loads(text)
+
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(patched_scanner))
     namespace: dict[str, Any] = {
+        "parse_json_with_fallbacks": parse_json,
+        "json": json,
         "os": os,
         "sys": sys,
         "re": re,
@@ -291,7 +298,7 @@ def initialize_scanner(
         "Any": Any,
         "Path": Path,
         "SUBPROCESS_TIMEOUT": 1200,
-        "DEFAULT_CLAUDE_MODEL": "claude-opus-5",
+        "DEFAULT_CLAUDE_MODEL": "claude-sonnet-5",
     }
     exec(compile(ast.Module(body=selected_nodes, type_ignores=[]), str(target), "exec"), namespace)
     monkeypatch.setenv("GITHUB_TOKEN", "not-a-real-token")
@@ -334,3 +341,42 @@ def test_invalid_timeout_stops_before_scanner_execution(
     monkeypatch.setenv("CLAUDE_TIMEOUT", minutes)
     with pytest.raises(ValueError, match="timeout"):
         initialize_scanner()
+
+
+@pytest.mark.parametrize("status", ["success", "error_max_budget_usd", "context"])
+def test_bounded_review_records_cost_without_retrying_paid_failures(
+    initialize_scanner: Callable[[], tuple[Client, Runner]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status: str,
+):
+    calls: list[list[str]] = []
+    output = {
+        "subtype": status,
+        "is_error": status != "success",
+        "total_cost_usd": 0.42,
+        "num_turns": 3,
+        "result": "Prompt is too long (limit)" if status == "context" else '{"findings":[]}',
+    }
+
+    def completed(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        assert "GITHUB_TOKEN" not in kwargs["env"]
+        return subprocess.CompletedProcess(cmd, int(status != "success"), json.dumps(output), "")
+
+    monkeypatch.setattr(subprocess, "run", completed)
+    _, runner = initialize_scanner()
+    success, message, findings = runner.run_security_audit(tmp_path, "Review the change")
+    (cmd,) = calls
+    assert cmd[cmd.index("--max-budget-usd") + 1] == "2"
+    assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob"
+    assert {"--print", "--restricted", "--bare", "--strict-mcp-config"} <= set(cmd)
+    usage = json.loads((Path(os.environ["GITHUB_WORKSPACE"]) / "review-usage.jsonl").read_text())
+    assert usage["estimated_usd"] == 0.42
+    assert success is (status == "success")
+    if status == "success":
+        assert findings == {"findings": []}
+    if status == "context":
+        assert message == "PROMPT_TOO_LONG"
+    if status == "error_max_budget_usd":
+        assert "error_max_budget_usd" in message
