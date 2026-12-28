@@ -22,8 +22,12 @@ the same merge base, workflow and reusable workflow revision. It never loads
 code or data from the artifact. Missing or expired evidence, rewritten history,
 sensitive paths, binary changes, large deltas and decision errors request a
 full review. Otherwise Haiku 5.5 sees the PR file inventory and the entire diff
-since that full review. Only an explicit SKIP can suppress the reviewer. Skipped
-and cancelled pushes do not advance the baseline.
+since that full review. It evaluates the combined effect of those changes on
+access, data exposure, execution, isolation and other security controls. A change
+to sort order alone can skip review. A one-line change to which records a user
+can read needs review. The metrics record this policy as `security-impact-v1`.
+Only an explicit SKIP can suppress the reviewer. Skipped and cancelled pushes
+do not advance the baseline.
 
 Full reviews run Sonnet 5 against the cumulative PR with read-only file tools.
 The CLI stops at an estimated $2 per invocation. This can overshoot on a single

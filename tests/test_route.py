@@ -127,10 +127,34 @@ def test_decision_uses_all_unreviewed_commits_and_pr_inventory(
     assert "first skipped edit" not in Path("decision.json").read_text()
 
 
+@pytest.mark.parametrize(
+    ("change", "response", "full"),
+    [
+        ("return sorted(visible_rows, key=by_name)", "SKIP", False),
+        ("return rows_for_user(user, tenant)", "REVIEW", True),
+    ],
+)
+def test_functional_edits_use_security_impact_policy(
+    history: dict[str, Any], change: str, response: str, full: bool
+):
+    history["event"]["pull_request"]["head"]["sha"] = commit("code.py", change)
+    history["response"]["content"][0]["text"] = response
+    result = run(history)
+    (request,) = history["requests"]
+    assert "combined security impact" in request["system"]
+    assert "Any behavior change" not in request["system"]
+    assert change in json.loads(request["messages"][0]["content"])["unreviewed_diff"]
+    assert result["gate_policy"] == "security-impact-v1"
+    assert result["decision"] == response.lower()
+    assert result["full"] is full
+
+
 @pytest.mark.parametrize("action", ["opened", "reopened"])
 def test_first_review(history: dict[str, Any], action: str):
     history["event"]["action"] = action
-    assert run(history)["full"] and not history["requests"]
+    result = run(history)
+    assert result["full"] and not history["requests"]
+    assert "gate_policy" not in result
 
 
 @pytest.mark.parametrize("change", ["failed", "foreign", "missing", "expired", "pin", "rewrite"])
