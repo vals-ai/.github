@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: vals-ai/.github
-          ref: b211b6237db0840e3499cb39ff6ded04258b7445
+          ref: 15c940f73bf5d0a07032ed43c05ed5fcf1b2e017
           path: .security-review-tools
           persist-credentials: false
 
