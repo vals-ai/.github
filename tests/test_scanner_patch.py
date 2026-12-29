@@ -298,7 +298,7 @@ def initialize_scanner(
         "Any": Any,
         "Path": Path,
         "SUBPROCESS_TIMEOUT": 1200,
-        "DEFAULT_CLAUDE_MODEL": "claude-sonnet-5",
+        "DEFAULT_CLAUDE_MODEL": "claude-opus-5-6",
     }
     exec(compile(ast.Module(body=selected_nodes, type_ignores=[]), str(target), "exec"), namespace)
     monkeypatch.setenv("GITHUB_TOKEN", "not-a-real-token")

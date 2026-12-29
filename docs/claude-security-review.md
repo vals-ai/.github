@@ -29,7 +29,7 @@ can read needs review. The metrics record this policy as `security-impact-v1`.
 Only an explicit SKIP can suppress the reviewer. Skipped and cancelled pushes
 do not advance the baseline.
 
-Full reviews run Sonnet 5 against the cumulative PR with read-only file tools.
+Full reviews run Opus 5.6 against the cumulative PR with read-only file tools.
 The CLI stops at an estimated $2 per invocation. This can overshoot on a single
 request. A context overflow can start a second invocation without the inline
 diff. Other failures and budget stops fail the advisory job. The workflow keeps

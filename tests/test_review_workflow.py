@@ -55,7 +55,7 @@ def test_routing_precedes_review_and_only_verified_runs_can_advance():
     assert steps.index(route) < steps.index(scanner)
     assert scanner["if"] == "steps.route.outputs.full == 'true'"
     assert scanner["with"]["run-every-commit"] == "true"
-    assert scanner["with"]["claude-model"] == "claude-sonnet-5"
+    assert scanner["with"]["claude-model"] == "claude-opus-5-6"
     marker = steps[-1]["with"]["name"]
     assert "steps.verified.outcome == 'success'" in marker
     assert "steps.route.outputs.decision != 'skip'" in marker
