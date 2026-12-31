@@ -26,6 +26,8 @@ def commit(path: str, contents: str) -> str:
 @pytest.fixture
 def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("secrets.randbelow", lambda n: n-1)
+    monkeypatch.setattr("time.time", lambda: 1798800000)
     Path("source").mkdir()
     git("init", "-q")
     git("config", "user.name", "Test")
@@ -51,6 +53,7 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     fixture: dict[str, Any] = {
         "event": {
             "action": "synchronize",
+            "repository": {"visibility": "internal"},
             "pull_request": {"number": 7, "base": {"sha": base}, "head": {"sha": head}},
         },
         "previous": {
@@ -59,7 +62,7 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             "head_sha": first,
             "event": "pull_request",
             "conclusion": "success",
-            "referenced_workflows": [{"sha": "pin"}],
+            "referenced_workflows": [{"sha": "pin", "path": "vals-ai/.github/.github/workflows/claude-security-review.yml@pin"}],
         },
         "artifacts": [
             {
@@ -71,7 +74,7 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "response": {
             "stop_reason": "end_turn",
             "usage": {"input_tokens": 150, "output_tokens": 2},
-            "content": [{"type": "text", "text": "SKIP"}],
+            "content": [{"type": "text", "text": json.dumps({"impact": "none"})}],
         },
         "requests": [],
     }
@@ -87,7 +90,7 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if cmd[2].endswith("/runs/1"):
             return json.dumps(fixture["previous"])
         assert cmd[2].endswith("/runs/2")
-        return json.dumps({"workflow_id": 3, "referenced_workflows": [{"sha": "pin"}]})
+        return json.dumps({"workflow_id": 3, "referenced_workflows": [{"sha": "pin", "path": "vals-ai/.github/.github/workflows/claude-security-review.yml@pin"}]})
 
     def model(request: urllib.request.Request, timeout: int) -> BytesIO:
         assert request.full_url == "https://api.anthropic.com/v1/messages"
@@ -117,7 +120,7 @@ def test_decision_uses_all_unreviewed_commits_and_pr_inventory(
     monkeypatch.setenv("SHADOW", str(shadow).lower())
     result = run(history)
     assert result["full"] is shadow and result["decision"] == "skip"
-    assert result["gate_estimated_usd"] == pytest.approx(0.000008)
+    assert result["gate_estimated_usd"] == pytest.approx(0.000016)
     (request,) = history["requests"]
     message = json.loads(request["messages"][0]["content"])
     assert set(message["pr_files"]) == {"code.py", "readme.md", "notes.md"}
@@ -138,13 +141,15 @@ def test_functional_edits_use_security_impact_policy(
     history: dict[str, Any], change: str, response: str, full: bool
 ):
     history["event"]["pull_request"]["head"]["sha"] = commit("code.py", change)
-    history["response"]["content"][0]["text"] = response
+    history["response"]["content"][0]["text"] = json.dumps(
+        {"impact": "access" if response == "REVIEW" else "none"}
+    )
     result = run(history)
     (request,) = history["requests"]
     assert "combined security impact" in request["system"]
     assert "Any behavior change" not in request["system"]
     assert change in json.loads(request["messages"][0]["content"])["unreviewed_diff"]
-    assert result["gate_policy"] == "security-impact-v1"
+    assert result["gate_policy"] == "security-impact-v2"
     assert result["decision"] == response.lower()
     assert result["full"] is full
 
@@ -153,8 +158,12 @@ def test_functional_edits_use_security_impact_policy(
 def test_first_review(history: dict[str, Any], action: str):
     history["event"]["action"] = action
     result = run(history)
-    assert result["full"] and not history["requests"]
-    assert "gate_policy" not in result
+    assert not result["full"] and result["basis"] == "whole-pr"
+    request, = history["requests"]
+    assert "code.py" in json.loads(request["messages"][0]["content"])["unreviewed_diff"]
+    assert request["output_config"]["format"]["type"] == "json_schema"
+    assert request["max_tokens"] == 256
+    assert "tools" not in request
 
 
 @pytest.mark.parametrize("change", ["failed", "foreign", "missing", "expired", "pin", "rewrite"])
@@ -172,7 +181,10 @@ def test_requires_completed_matching_baseline(history: dict[str, Any], change: s
     if change == "rewrite":
         git("checkout", "-q", history["event"]["pull_request"]["base"]["sha"])
         history["event"]["pull_request"]["head"]["sha"] = commit("new.md", "rewritten")
-    assert run(history)["full"] and not history["requests"]
+    result = run(history)
+    assert result["basis"] == "whole-pr" and "since" not in result
+    assert result["comparison_base"] == history["event"]["pull_request"]["base"]["sha"]
+    assert len(history["requests"]) == 1
 
 
 @pytest.mark.parametrize("answer", ["REVIEW", "SKIP?", "timeout", "incomplete", "truncated"])
@@ -190,8 +202,70 @@ def test_only_explicit_skip_can_suppress_review(history: dict[str, Any], answer:
 
 @pytest.mark.parametrize(
     ("path", "content"),
-    [("auth.py", "change"), ("new.yaml", "ci"), ("large", "a" * 65000), ("pic", "\0")],
+    [("auth.py", "change"), ("pyproject.toml", "ci"), ("large", "a" * 95000), ("pic", "\0")],
 )
 def test_force_review(history: dict[str, Any], path: str, content: str):
     history["event"]["pull_request"]["head"]["sha"] = commit(path, content)
     assert run(history)["full"] and not history["requests"]
+
+def test_no_changes_since_verified_review(history: dict[str, Any]):
+    history["event"]["pull_request"]["head"]["sha"] = history["previous"]["head_sha"]
+    result = run(history)
+    assert result["decision"] == "unchanged"
+    assert result["full"] is False and not history["requests"]
+
+
+def test_manual_override(history: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    result = run(history)
+    assert result["decision"] == "manual" and result["full"] and not result["compare"]
+
+
+def test_random_audit_does_not_publish(history: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("secrets.randbelow", lambda n: 0)
+    history["event"]["action"] = "opened"
+    result = run(history)
+    assert result["shadow"] and result["full"] and result["decision"] == "skip"
+    assert result["audit_rate"] == 0.05
+    assert "comment=false" in Path("output").read_text()
+    monkeypatch.setattr("time.time", lambda: 1800000000)
+    result = run(history)
+    assert not result["full"] and not result["compare"]
+
+
+@pytest.mark.parametrize("path", ["test_registry_auth.py", "chart.yaml", "run_models.sh"])
+def test_loose_keyword_is_not_a_bypass(history: dict[str, Any], path: str):
+    history["event"]["pull_request"]["head"]["sha"] = commit(path, "renamed label")
+    history["event"]["repository"]["visibility"] = "public"
+    result = run(history)
+    assert result["impact"] == "none" and not result["compare"]
+
+
+def test_shadow_votes_are_separate(history: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    result = run(history)
+    monkeypatch.setenv("ARM", "luna")
+    monkeypatch.setenv("LIVE", result["decision"])
+    monkeypatch.setenv("TOKEN", "example")
+    monkeypatch.setenv("START", result["comparison_base"])
+    monkeypatch.setattr("secrets.randbelow", lambda n: 10)
+    def request(req: urllib.request.Request, timeout: int) -> BytesIO:
+        assert req.data and req.full_url == "https://dev.model-gateway.vals.ai/query"
+        body = json.loads(req.data)
+        assert "tools" not in body and body["model"] == "decision/gpt-6-luna"
+        questions = json.loads(body["inputs"][0]["text"])["questions"]
+        votes = {k: {"choice": "REVIEW" if k == "data" else "SKIP"} for k in questions}
+        return BytesIO(json.dumps({
+            "metadata": {"in_tokens": 300, "out_tokens": 0, "cost": {"total": 0.00003}},
+            "output_text": json.dumps({"answers": votes}),
+        }).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", request)
+    runpy.run_path(str(ROUTE.with_name("shadow.py")), run_name="__main__")
+    shadow = json.loads(Path("shadow.json").read_text())
+    assert shadow["decision"] == "review" and shadow["sample_astra"]
+    assert shadow["usd"] == 0.00003 and shadow["astra_rate"] == 0.25
+    assert result == json.loads(Path("decision.json").read_text())
+    assert "unreviewed_diff" not in Path("shadow.json").read_text()
+    monkeypatch.setenv("ARM", "astra")
+    monkeypatch.setenv("TOKEN", "")
+    runpy.run_path(str(ROUTE.with_name("shadow.py")), run_name="__main__")
+    assert json.loads(Path("shadow.json").read_text())["decision"] == "unavailable"

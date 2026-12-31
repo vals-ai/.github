@@ -28,15 +28,20 @@ def read_diff(repository: Path, base: str, head: str) -> str:
     if len(merge_bases) != 1:
         raise ValueError("Review requires one unambiguous merge base")
 
-    return git(
+    args = (
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
         "--find-renames",
+        "--ignore-submodules=none",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         merge_bases[0],
         head,
         "--",
     )
+    expanded = git(*args[:4], "--unified=24", *args[4:])
+    if len(expanded.encode()) <= 160000:
+        return expanded
+    return git(*args)

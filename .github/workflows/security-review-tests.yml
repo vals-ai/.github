@@ -1,4 +1,4 @@
-name: Security review adapter tests
+name: Security review tests
 
 on:
   pull_request:
@@ -6,6 +6,7 @@ on:
       - '.github/security-review/**'
       - '.github/workflows/claude-security-review.yml'
       - '.github/workflows/security-review-ruleset.yml'
+      - '.github/workflows/security-routing-shadow.yml'
       - '.github/workflows/security-review-tests.yml'
       - 'tests/**'
       - 'pyproject.toml'
@@ -26,9 +27,6 @@ jobs:
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '22'
       - run: uv sync --frozen
       - run: uv run ruff format --check .github/security-review tests
       - run: uv run ruff check .github/security-review tests
