@@ -78,7 +78,7 @@ def main() -> None:
         if git("rev-parse", "HEAD").strip() != head or git("merge-base", start, head).strip() != start:
             raise ValueError("Mismatched revision")
         _, _, message = route["context"](start, merge_base, head)
-        if len(message.encode()) <= (48000 if arm == "luna" else 12000):
+        if len(message.encode()) <= (148000 if arm == "luna" else 12000):
             body = query(arm, message, f"pr-routing-{run}-{attempt}-{arm}")
             request = urllib.request.Request(
                 "https://dev.model-gateway.vals.ai/query",

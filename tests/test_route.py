@@ -269,3 +269,14 @@ def test_shadow_votes_are_separate(history: dict[str, Any], monkeypatch: pytest.
     monkeypatch.setenv("TOKEN", "")
     runpy.run_path(str(ROUTE.with_name("shadow.py")), run_name="__main__")
     assert json.loads(Path("shadow.json").read_text())["decision"] == "unavailable"
+
+
+@pytest.mark.parametrize(("size", "eligible"), [(127000, True), (149000, False)])
+def test_large_text_shadow_keeps_production_review(
+    history: dict[str, Any], size: int, eligible: bool
+):
+    history["event"]["pull_request"]["head"]["sha"] = commit("chart.py", "z" * size)
+    result = run(history)
+    assert result["full"] and result["decision"] == "needs-context"
+    assert result["compare"] is eligible
+    assert not history["requests"]

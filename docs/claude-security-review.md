@@ -46,7 +46,7 @@ review is permitted. Treat its contents as untrusted advice.
 ## Compare decisions
 
 Through January 7, 2027 at 21:30 UTC the read-only comparison workflows record
-Luna decisions for eligible inputs up to 48,000 bytes. For inputs up to 12,000
+Luna decisions for eligible inputs up to 148,000 bytes. For inputs up to 12,000
 bytes Astra 6.3 samples 25% of disagreements and 5% of agreements. Both record
 votes and usage by run, attempt and head. Neither can post comments or change
 routing. Missing results supply no vote.

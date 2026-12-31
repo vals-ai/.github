@@ -131,8 +131,6 @@ def decision(event: dict[str, Any], metrics: dict[str, Any]) -> str:
     if not delta:
         return "unchanged"
     size = metrics["context_bytes"] = len(message.encode())
-    if size > 90000:
-        return "needs-context"
     if re.search(
         r"^(Binary files |(?:old|new|deleted file) mode |new file mode (?!100644)|"
         r"[+-]Subproject commit )",
@@ -141,6 +139,8 @@ def decision(event: dict[str, Any], metrics: dict[str, Any]) -> str:
     ):
         return "needs-context"
     metrics["comparison_base"] = start
+    if size > 90000:
+        return "needs-context"
     if any(ALWAYS_REVIEW.search(path) for path in changed):
         return "sensitive-path"
     metrics["gate_model"] = MODEL
@@ -204,7 +204,7 @@ def main() -> None:
     compare = (
         pilot
         and "comparison_base" in metrics
-        and metrics["context_bytes"] <= 48000
+        and metrics["context_bytes"] <= 148000
         and event["repository"]["visibility"] != "public"
     )
     metrics.update(decision=reason, full=full, shadow=shadow, audit_rate=audit_rate, compare=compare)
