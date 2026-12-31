@@ -14,6 +14,32 @@ concurrency:
 
 jobs:
   security-review:
-    uses: vals-ai/.github/.github/workflows/claude-security-review.yml@0cd09101da9b791471c145522598c9a4fd6e471a
+    uses: vals-ai/.github/.github/workflows/claude-security-review.yml@cda3b27190a150c22474589cc03494520d9c89b5
     secrets:
       ANTHROPIC_SECURITY_REVIEW_API_KEY: ${{ secrets.ANTHROPIC_SECURITY_REVIEW_API_KEY }}
+
+  luna:
+    needs: security-review
+    if: always() && !cancelled() && needs.security-review.outputs.start != ''
+    permissions:
+      contents: read
+    uses: vals-ai/.github/.github/workflows/security-routing-shadow.yml@cda3b27190a150c22474589cc03494520d9c89b5
+    with:
+      arm: luna
+      start: ${{ needs.security-review.outputs.start }}
+      decision: ${{ needs.security-review.outputs.decision }}
+    secrets:
+      SHADOW_TOKEN: ${{ secrets.SECURITY_REVIEW_LUNA_TOKEN }}
+
+  astra:
+    needs: [security-review, luna]
+    if: always() && !cancelled() && needs.luna.outputs.astra == 'true'
+    permissions:
+      contents: read
+    uses: vals-ai/.github/.github/workflows/security-routing-shadow.yml@cda3b27190a150c22474589cc03494520d9c89b5
+    with:
+      arm: astra
+      start: ${{ needs.security-review.outputs.start }}
+      decision: ${{ needs.security-review.outputs.decision }}
+    secrets:
+      SHADOW_TOKEN: ${{ secrets.SECURITY_REVIEW_ASTRA_TOKEN }}
