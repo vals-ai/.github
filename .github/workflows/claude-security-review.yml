@@ -2,6 +2,11 @@ name: Claude security review (reusable)
 
 on:
   workflow_call:
+    outputs:
+      start:
+        value: ${{ jobs.review.outputs.start }}
+      decision:
+        value: ${{ jobs.review.outputs.decision }}
     secrets:
       ANTHROPIC_SECURITY_REVIEW_API_KEY:
         required: false
@@ -19,7 +24,17 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      start: ${{ steps.route.outputs.start }}
+      decision: ${{ steps.route.outputs.decision }}
+      result: ${{ steps.result.outputs.artifact-id }}
+      count: ${{ steps.verified.outputs.count }}
+      comment: ${{ steps.route.outputs.comment }}
     steps:
       - name: Wait for rapid pushes to settle
         if: github.event.action == 'synchronize'
@@ -66,12 +81,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check out the reviewed Git diff adapter
+      - name: Check out the pinned review code
         if: steps.credential.outputs.available == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: vals-ai/.github
-          ref: 15c940f73bf5d0a07032ed43c05ed5fcf1b2e017
+          ref: ff1a7a6de199d0b16d526b26e430c953d4cb1e30
           path: .security-review-tools
           persist-credentials: false
 
@@ -84,72 +99,23 @@ jobs:
           SHADOW: ${{ vars.SECURITY_REVIEW_SHADOW == 'true' }}
         run: python3 -I .security-review-tools/.github/security-review/route.py
 
-      - name: Check out the pinned scanner
-        if: steps.route.outputs.full == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: anthropics/claude-code-security-review
-          ref: 0c6a49f1fa56a1d472575da86a94dbc1edb78eda
-          path: .security-review-action
-          persist-credentials: false
-
-      - name: Apply the Git diff adapter to the pinned scanner
-        if: steps.route.outputs.full == 'true'
-        run: |
-          git -C .security-review-action apply --check "$GITHUB_WORKSPACE/.security-review-tools/.github/security-review/local-diff.patch"
-          git -C .security-review-action apply "$GITHUB_WORKSPACE/.security-review-tools/.github/security-review/local-diff.patch"
-          cp .security-review-tools/.github/security-review/local_diff.py .security-review-action/local_diff.py
-
-      - name: Prepare finding write-up limits
-        if: steps.route.outputs.full == 'true'
-        env:
-          STYLE_FILE: ${{ runner.temp }}/security-review-style.txt
-        run: |
-          cat > "$STYLE_FILE" <<'STYLE'
-          Flag package downloads or installs introduced or changed by the PR/commit when their actual install path does not enforce a minimum package release age of 7 days, including transitive dependencies; version pins alone do not satisfy this policy.
-
-          **Finding write-up limits (output style, not a vulnerability category):**
-
-          Each field is rendered verbatim into a pull request comment. Keep them tight.
-
-          - description: a couple of sentences naming the flaw and the component that carries it. It is rendered as the comment's bold title, so never write a paragraph.
-          - exploit_scenario: at most 3 sentences and 60 words. The attacker's starting position, the action that abuses the flaw, the impact.
-          - recommendation: at most 2 sentences and 40 words, imperative. One primary fix.
-          - No bold, headings, bullet lists, or code fences inside a field. Inline backticks are fine.
-          STYLE
-
-      - name: Review changes
-        if: steps.route.outputs.full == 'true'
-        uses: ./.security-review-action
-        env:
-          SECURITY_REVIEW_REPO_PATH: ${{ github.workspace }}/source
-          SECURITY_REVIEW_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          SECURITY_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        with:
-          claude-api-key: ${{ secrets.ANTHROPIC_SECURITY_REVIEW_API_KEY }}
-          claude-model: claude-opus-5-6
-          comment-pr: 'true'
-          upload-results: 'true'
-          run-every-commit: 'true'
-          claudecode-timeout: '40'
-          custom-security-scan-instructions: ${{ runner.temp }}/security-review-style.txt
-
-      - name: Verify the scanner completed
+      - name: Review the cumulative diff without tools
         id: verified
         if: steps.route.outputs.full == 'true'
-        run: |
-          if ! jq -e '
-            type == "object" and
-            (.error == null) and
-            (.findings | type == "array") and
-            (.analysis_summary.review_completed == true) and
-            (.filtering_summary | type == "object")
-          ' claudecode-results.json > /dev/null; then
-            echo '::error::Security analysis did not complete. Inspect the scanner logs; this is not a clean security result.'
-            exit 1
-          fi
-          count=$(jq '.findings | length' claudecode-results.json)
-          printf 'Security review completed with %s finding(s). Findings are advisory; inspect the PR comments and security-review-results artifact.\n' "$count" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REVIEW_KEY: ${{ secrets.ANTHROPIC_SECURITY_REVIEW_API_KEY }}
+        run: python3 -I .security-review-tools/.github/security-review/review.py
+
+      - name: Save structured review results
+        id: result
+        if: steps.verified.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: security-review-results
+          path: claudecode-results.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       - name: Record review cost and outcome
         if: always() && steps.route.outcome == 'success'
@@ -176,3 +142,29 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+
+  publish:
+    needs: review
+    if: >-
+      needs.review.outputs.comment == 'true' &&
+      needs.review.outputs.count != '0' &&
+      needs.review.outputs.result != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: vals-ai/.github
+          ref: ff1a7a6de199d0b16d526b26e430c953d4cb1e30
+          path: .security-review-tools
+          persist-credentials: false
+      - name: Publish advisory comments on verified PR changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT_ID: ${{ needs.review.outputs.result }}
+        run: python3 -I .security-review-tools/.github/security-review/publish.py

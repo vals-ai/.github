@@ -1,0 +1,65 @@
+name: Security routing comparison
+
+on:
+  workflow_call:
+    inputs:
+      arm:
+        type: string
+        required: true
+      start:
+        type: string
+        required: true
+      decision:
+        type: string
+        required: true
+    secrets:
+      SHADOW_TOKEN:
+        required: false
+    outputs:
+      astra:
+        value: ${{ jobs.measure.outputs.astra }}
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_owner == 'vals-ai' &&
+      github.event.repository.visibility != 'public' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 6
+    outputs:
+      astra: ${{ steps.compare.outputs.astra }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: vals-ai/.github
+          ref: ff1a7a6de199d0b16d526b26e430c953d4cb1e30
+          path: .security-review-tools
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record a shadow decision
+        id: compare
+        env:
+          ARM: ${{ inputs.arm }}
+          LIVE: ${{ inputs.decision }}
+          START: ${{ inputs.start }}
+          TOKEN: ${{ secrets.SHADOW_TOKEN }}
+        run: python3 -I .security-review-tools/.github/security-review/shadow.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: security-shadow-${{ inputs.arm }}-${{ github.run_attempt }}
+          path: shadow.json
+          if-no-files-found: error
+          retention-days: 30
