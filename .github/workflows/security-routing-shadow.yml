@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: vals-ai/.github
-          ref: fe688bbe754f0258501ae0b3c8c98ad82ffe4d73
+          ref: e328a84cf7da33a3e1095a2c61adcd0a00cfcd54
           path: .security-review-tools
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -52,6 +52,7 @@ jobs:
       - name: Record a shadow decision
         id: compare
         env:
+          GH_TOKEN: ${{ github.token }}
           ARM: ${{ inputs.arm }}
           LIVE: ${{ inputs.decision }}
           START: ${{ inputs.start }}
