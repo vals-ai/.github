@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import zipfile
 from collections.abc import Iterator
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,25 @@ def publish(pr: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
             for prior in history["parse"](item, inline):
                 prior["file"] = renamed.get(prior["file"], prior["file"])
                 previous.append(prior)
+    @cache
+    def tree(sha: str) -> str:
+        return json.loads(api(f"repos/{repo}/git/commits/{sha}"))["tree"]["sha"]
+
+    def duplicate(prior: dict[str, Any], candidate: dict[str, Any]) -> bool:
+        if not history["same_issue"](prior, candidate):
+            return False
+        if prior["severity"] != "MEDIUM" or candidate["severity"] != "HIGH":
+            return True
+        commit = prior.get("commit")
+        if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            return False
+        if commit == head:
+            return True
+        try:
+            return tree(commit) == tree(head)
+        except subprocess.SubprocessError:
+            return False
+
     comments, summary, published, repeated = [], [], [], []
     for index in sorted(range(len(findings)), key=lambda i: findings[i]["severity"]):
         finding = findings[index]
@@ -97,7 +117,7 @@ def publish(pr: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         if file not in files:
             raise ValueError("Finding does not belong to a changed file")
         candidate = dict(finding, hunk=through_line(patches[file], line))
-        match = next((p for p in previous if history["same_issue"](p, candidate)), None)
+        match = next((p for p in previous if duplicate(p, candidate)), None)
         if match:
             repeated.append({"index": index, "prior": match.get("id"), "inline": match.get("inline")})
             continue

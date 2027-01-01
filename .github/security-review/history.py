@@ -38,6 +38,7 @@ def parse(item: dict[str, Any], inline: bool) -> Iterable[dict[str, Any]]:
             "severity": severity, "category": category, "description": description,
             "recommendation": recommendation, "hunk": item.get("diff_hunk", ""),
             "id": item["id"], "inline": inline,
+            "commit": item.get("original_commit_id" if inline else "commit_id"),
             "anchored": inline and item["line"] is not None,
         }
 
@@ -61,8 +62,6 @@ def entry(hunk: str) -> tuple[str, str] | None:
 def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
     if old["category"] != new["category"] or old["file"] != new["file"]:
         return False
-    if old["severity"] == "MEDIUM" and new["severity"] == "HIGH":
-        return False
     before, after = old["description"], new["description"]
     nearby = old["line"] and abs(old["line"] - new["line"]) <= 3
     if new["file"] in {".github/dependabot.yml", ".github/dependabot.yaml"}:
@@ -76,12 +75,11 @@ def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
                 and "cooldown" in words(old["recommendation"]) & words(new["recommendation"])
             ):
                 return True
-    if old.get("anchored", True) and old["line"] != new["line"]:
-        return False
     if old["line"] and not nearby:
         return False
+    adjacent = old.get("anchored", True) and old["line"] != new["line"]
     if before.casefold() == after.casefold():
-        return True
+        return not adjacent
     if not nearby:
         return False
     literals = r"`([^`]+)`"
@@ -91,4 +89,8 @@ def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
     left, right = words(before), words(after)
     common = len(left & right)
     shared_fix = words(old["recommendation"]) & words(new["recommendation"])
-    return common >= 4 and 4 * common >= len(left) + len(right) and len(shared_fix) >= 2
+    if 4 * common < len(left) + len(right):
+        return False
+    if adjacent:
+        return common >= 8 and len(shared_fix) >= 5
+    return common >= 4 and len(shared_fix) >= 2

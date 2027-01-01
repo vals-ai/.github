@@ -47,7 +47,8 @@ review is permitted. Treat its contents as untrusted advice.
 
 The publisher checks earlier bot comments and review summaries, including
 resolved and outdated discussions. It compares individual reports by path,
-location, category and issue text. Severity increases remain eligible.
+location, category and issue text. A severity increase remains
+eligible when the Git tree changes.
 Recurring findings stay in results with prior discussion links in the job
 summary. The publication artifact records which finding indices were posted
 or repeated. No prior conversation is sent to a model.

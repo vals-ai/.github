@@ -54,6 +54,9 @@ def run(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             assert url == path + "/reviews" and body["event"] == "COMMENT"
             data["posts"].append(body)
             return b"{}"
+        if url.startswith("repos/org/repo/git/commits/"):
+            sha = url.split("/")[-1]
+            return json.dumps({"tree": {"sha": data["trees"][sha]}}).encode()
         if url == path:
             return json.dumps(dict(pr, changed_files=len(data["files"]))).encode()
         route, page = url.removeprefix(path + "/").split("?per_page=100&page=")
@@ -143,3 +146,20 @@ def test_similar_wording_new_identifier_or_adjacent_site(run: dict[str, Any]):
     new = dict(BASE, description=BASE["description"] + " In `event_b`.")
     run["comments"] = [prior(old)]
     assert run["publish"](new, dict(old, line=7))["published"] == [0, 1]
+
+@pytest.mark.parametrize("same", [True, False])
+def test_severity_change_compares_whole_trees(run: dict[str, Any], same: bool):
+    old = "a" * 40
+    run["comments"][0]["original_commit_id"] = old
+    run["trees"] = {old: "same", "head": "same" if same else "different"}
+    assert bool(run["publish"](dict(BASE, severity="HIGH"))["published"]) != same
+
+
+def test_long_reworded_report_can_move_one_line(run: dict[str, Any]):
+    fix = "Omit customer addresses and identifiers before writing the diagnostic trace."
+    old = dict(BASE, description="Diagnostic traces expose customer addresses and contact "
+               "identifiers in the dashboard for every project member.", recommendation=fix)
+    new = dict(old, line=7, description="Every project member can see customer addresses and "
+               "contact identifiers in the dashboard through diagnostic traces.")
+    run["comments"] = [prior(old)]
+    assert not run["publish"](new)["published"]
