@@ -163,3 +163,21 @@ def test_long_reworded_report_can_move_one_line(run: dict[str, Any]):
                "contact identifiers in the dashboard through diagnostic traces.")
     run["comments"] = [prior(old)]
     assert not run["publish"](new)["published"]
+
+
+def test_moved_control_needs_shared_named_remedy_and_distinctive_evidence(run: dict[str, Any]):
+    old = dict(BASE, file="qa/loop.py", category="control", severity="HIGH",
+               description="Exhausted audit retries produce an undecided decision. The task can be "
+                           "accepted without a completed independent review for the design stage.",
+               recommendation="Reject the attempt or raise IncompleteReview for an undecided result. "
+                              "Keep individual unproven claims as notes inside a valid decision.")
+    new = dict(old, file="qa/review.py",
+               description="The design audit can produce an undecided decision after exhausted "
+                           "retries. A task is accepted without a completed independent review.")
+    run["comments"] = [prior(old)]
+    run["files"] = [{"filename": f, "patch": PATCH} for f in ("qa/review.py", "other/review.py")]
+    assert not run["publish"](new)["published"]
+    for changed in (dict(new, file="other/review.py"), dict(new, severity="MEDIUM"),
+                    dict(new, recommendation=new["recommendation"].replace("IncompleteReview", "InvalidTask")),
+                    dict(new, description="Unrelated controls changed.")):
+        assert run["publish"](changed)["published"] == [0]

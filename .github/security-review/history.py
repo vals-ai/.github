@@ -59,9 +59,27 @@ def entry(hunk: str) -> tuple[str, str] | None:
     return (ecosystem, directory) if ecosystem and directory else None
 
 
-def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    if old["category"] != new["category"] or old["file"] != new["file"]:
+def moved_control(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if (old["category"] != "control" or old["severity"] != new["severity"]
+            or not old.get("id") or "/" not in new["file"]
+            or old["file"].rsplit("/", 1)[0] != new["file"].rsplit("/", 1)[0]):
         return False
+    for key in ("description", "recommendation"):
+        left, right = words(old[key]), words(new[key])
+        shared = len(left & right)
+        if shared < 10 or 40 * shared < 9 * (len(left) + len(right)):
+            return False
+    symbols = r"\braise ([A-Z][A-Za-z_0-9]+)\b"
+    names = set(re.findall(symbols, old["recommendation"]))
+    return (len(names) == 1 and names == set(re.findall(symbols, new["recommendation"]))
+            and not names & {"Exception", "RuntimeError", "ValueError", "TypeError", "HTTPException"})
+
+
+def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if old["category"] != new["category"]:
+        return False
+    if old["file"] != new["file"]:
+        return moved_control(old, new)
     before, after = old["description"], new["description"]
     nearby = old["line"] and abs(old["line"] - new["line"]) <= 3
     if new["file"] in {".github/dependabot.yml", ".github/dependabot.yaml"}:

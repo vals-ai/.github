@@ -44,6 +44,7 @@ def test_model_and_publisher_are_isolated():
     assert "python3 -I .security-review-tools/" in verify["run"]
     marker = review["steps"][-1]["with"]["name"]
     assert "steps.verified.outcome == 'success'" in marker
+    assert "steps.verified.outputs.manual == '0'" in marker
     assert "steps.route.outputs.decision != 'skip'" in marker
 
 

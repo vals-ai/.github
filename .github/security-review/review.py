@@ -1,4 +1,4 @@
-"""One tool-free review of a fixed revision. No model-directed follow-up calls."""
+"""Review a fixed revision and verify proposed comments in one isolated batch."""
 
 import json
 import os
@@ -57,13 +57,13 @@ def validate(result: dict[str, Any]) -> list[dict[str, Any]]:
     return result["findings"]
 
 
-def payload(diff: str) -> dict[str, Any]:
+def payload(system: str, data: dict[str, Any], schema: dict[str, Any], limit: int) -> dict[str, Any]:
     return {
         "model": MODEL,
-        "max_tokens": 8192,
-        "system": SYSTEM,
-        "messages": [{"role": "user", "content": json.dumps({"diff": diff}, ensure_ascii=False)}],
-        "output_config": {"format": {"type": "json_schema", "schema": SCHEMA}},
+        "max_tokens": limit,
+        "system": system,
+        "messages": [{"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
+        "output_config": {"format": {"type": "json_schema", "schema": schema}},
     }
 
 
@@ -81,11 +81,7 @@ def call(path: str, body: dict[str, Any]) -> dict[str, Any]:
         return json.load(response)
 
 
-def main() -> None:
-    decision = json.loads(Path("decision.json").read_text())
-    read = runpy.run_path(str(Path(__file__).with_name("local_diff.py")))["read_diff"]
-    diff = read(Path("source"), decision["base"], decision["head"])
-    body = payload(diff)
+def generate(body: dict[str, Any], stage: str) -> dict[str, Any]:
     if len(body["messages"][0]["content"].encode()) > 350000:
         count = call("/count_tokens", {k: v for k, v in body.items() if k != "max_tokens"})
         if count["input_tokens"] > 440000:
@@ -95,12 +91,14 @@ def main() -> None:
     record = {
         "model": MODEL,
         "turns": 1,
+        "stage": stage,
         "subtype": result["stop_reason"],
         "input_tokens": usage["input_tokens"],
         "output_tokens": usage["output_tokens"],
         "estimated_usd": (usage["input_tokens"] * 4 + usage["output_tokens"] * 20) / 1e6,
     }
-    Path("review-usage.jsonl").write_text(json.dumps(record) + "\n")
+    with Path("review-usage.jsonl").open("a") as log:
+        print(json.dumps(record), file=log)
     content = result["content"]
     if (
         result["stop_reason"] != "end_turn"
@@ -108,13 +106,40 @@ def main() -> None:
         or content[-1]["type"] != "text"
     ):
         raise ValueError("Review incomplete or unexpected response type")
-    findings = validate(json.loads(content[-1]["text"]))
+    return json.loads(content[-1]["text"])
+
+
+def main() -> None:
+    decision = json.loads(Path("decision.json").read_text())
+    head, repo = decision["head"], decision["repo"]
+    local = runpy.run_path(str(Path(__file__).with_name("local_diff.py")))
+    verify = runpy.run_path(str(Path(__file__).with_name("verification.py")))
+    diff = local["read_diff"](Path("source"), decision["base"], head)
+    policy = "\n" + verify["policy"](repo)
+    settings = verify["configuration"](repo, diff, head, local["evidence"])
+    body = payload(SYSTEM + policy, {"diff": diff, "settings": settings}, SCHEMA, 8192)
+    candidates = validate(generate(body, "review"))
+    cases = verify["prepare"](diff, head, candidates, local["evidence"])
+    answer: dict[str, Any] = {"checks": []}
+    if cases:
+        data = {"cases": cases, "settings": settings}
+        body = payload(verify["VERIFY"] + policy, data, verify["SCHEMA"], 2048)
+        answer = generate(body, "verify")
+    checks = verify["decide"](candidates, cases, answer)
+    findings = [candidates[c["index"]] for c in checks if c["verdict"] == "supported"]
+    manual = sum(c["verdict"] == "uncertain" for c in checks)
+    summary = {"policy": "source-evidence-v1", "checks": checks, "manual": manual,
+               "diff_bytes": len(diff.encode()), "review_completed": manual == 0}
     Path("claudecode-results.json").write_text(json.dumps({
-        "findings": findings, "head": decision["head"], "base": decision["base"],
-        "pr": decision["pr"], "analysis_summary": {"review_completed": True},
+        "findings": findings, "head": head, "base": decision["base"],
+        "pr": decision["pr"], "analysis_summary": summary,
+        "withheld": [{"check": c, "candidate": candidates[c["index"]]}
+                     for c in checks if c["verdict"] != "supported"],
     }))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"count={len(findings)}", file=output)
+        print(f"count={len(findings)}\nmanual={manual}", file=output)
+    if manual:
+        print(f"::warning::{manual} advisory candidate(s) need manual review. See security-review-results.")
 
 
 if __name__ == "__main__":
