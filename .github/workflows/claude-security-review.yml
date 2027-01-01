@@ -86,7 +86,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: vals-ai/.github
-          ref: e328a84cf7da33a3e1095a2c61adcd0a00cfcd54
+          ref: d5336e1ba19676eb67efb5750bf5258a06bd3708
           path: .security-review-tools
           persist-credentials: false
 
@@ -163,7 +163,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: vals-ai/.github
-          ref: e328a84cf7da33a3e1095a2c61adcd0a00cfcd54
+          ref: d5336e1ba19676eb67efb5750bf5258a06bd3708
           path: .security-review-tools
           persist-credentials: false
       - name: Publish advisory comments on verified PR changes
