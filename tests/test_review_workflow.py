@@ -22,7 +22,8 @@ def test_model_and_publisher_are_isolated():
     assert publish["permissions"]["pull-requests"] == "write"
     assert "needs.review.outputs.comment == 'true'" in publish["if"]
     assert "secrets." not in str(publish)
-    assert len(publish["steps"]) == 2
+    assert publish["concurrency"]["cancel-in-progress"] is False
+    assert publish["steps"][2]["with"]["path"] == "publication.json"
     assert publish["steps"][0]["with"]["repository"] == "vals-ai/.github"
     assert "publish.py" in publish["steps"][1]["run"]
     for job in [review, publish, workflow("security-routing-shadow")["jobs"]["measure"]]:

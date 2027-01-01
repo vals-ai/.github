@@ -75,7 +75,11 @@ def main() -> None:
     if time.time() < route["PILOT_END"] and attempt == "1" and os.environ["TOKEN"]:
         git = route["git"]
         (merge_base,) = git("merge-base", "--all", base, head).splitlines()
-        if git("rev-parse", "HEAD").strip() != head or git("merge-base", start, head).strip() != start:
+        if (
+            git("rev-parse", "HEAD").strip() != head
+            or not route["load_revision"](start)
+            or git("merge-base", "--all", start, merge_base).strip() != merge_base
+        ):
             raise ValueError("Mismatched revision")
         _, _, message = route["context"](start, merge_base, head)
         if len(message.encode()) <= (148000 if arm == "luna" else 12000):

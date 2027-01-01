@@ -118,6 +118,8 @@ def test_only_publish_to_original_revision(case: str, monkeypatch: pytest.Monkey
             if case == "moved" and reads == 2:
                 return json.dumps(dict(pr, head={"sha": "different"})).encode()
             return json.dumps(pr).encode()
+        if "/comments?" in url or "/reviews?" in url:
+            return b"[]"
         if case == "many" and url.endswith("page=1"):
             return json.dumps([{"filename": str(i)} for i in range(100)]).encode()
         assert url == path + "/files?per_page=100&page=" + ("2" if case == "many" else "1")

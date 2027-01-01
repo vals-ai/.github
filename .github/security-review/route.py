@@ -60,29 +60,58 @@ def github(path: str) -> dict[str, Any]:
 
 
 def baseline(marker: str) -> str | None:
-    artifacts = github(f"artifacts?name={marker}&per_page=1")["artifacts"]
-    if not artifacts or artifacts[0]["expired"]:
+    artifacts = github(f"artifacts?name={marker}&per_page=100")["artifacts"]
+    if not artifacts:
         return None
-    artifact = artifacts[0]
-    previous = github(f"runs/{artifact['workflow_run']['id']}")
     current = github(f"runs/{os.environ['GITHUB_RUN_ID']}")
     primary = "vals-ai/.github/.github/workflows/claude-security-review.yml@"
     active = [w for w in current["referenced_workflows"] if w["path"].startswith(primary)]
-    if (
-        artifact["name"] == marker
-        and previous["workflow_id"] == current["workflow_id"]
-        and previous["event"] == "pull_request"
-        and previous["conclusion"] == "success"
-        and previous["head_repository"]["id"] == int(os.environ["GITHUB_REPOSITORY_ID"])
-        and len(active) == 1
-        and active[0] in previous["referenced_workflows"]
-    ):
-        return cast(str, previous["head_sha"])
+    if len(active) != 1:
+        return None
+    recent = sorted(artifacts, key=lambda a: (a["created_at"], a["id"]), reverse=True)
+    for artifact in recent[:5]:
+        if artifact["expired"] or artifact["name"] != marker:
+            continue
+        previous = github(f"runs/{artifact['workflow_run']['id']}")
+        if (
+            previous["workflow_id"] == current["workflow_id"]
+            and previous["event"] == "pull_request"
+            and previous["conclusion"] == "success"
+            and previous["head_repository"]["id"] == int(os.environ["GITHUB_REPOSITORY_ID"])
+            and active[0] in previous["referenced_workflows"]
+        ):
+            return cast(str, previous["head_sha"])
     return None
 
 
 def git(*args: str) -> str:
     return subprocess.check_output(["git", "-C", "source", *args], encoding="utf-8")
+
+
+def load_revision(sha: str) -> bool:
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    if subprocess.run(
+        ["git", "-C", "source", "cat-file", "-e", sha + "^{commit}"],
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0:
+        return True
+    repo = os.environ["GITHUB_REPOSITORY"]
+    try:
+        fetch = subprocess.run(
+            [
+                "git", "-C", "source", "-c", "credential.helper=",
+                "-c", "credential.helper=!gh auth git-credential",
+                "-c", "http.followRedirects=false", "fetch", "--no-tags",
+                "--no-recurse-submodules", "--no-write-fetch-head",
+                f"https://github.com/{repo}.git", sha,
+            ],
+            env={k: os.environ[k] for k in ("PATH", "HOME", "GH_TOKEN")},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return fetch.returncode == 0
 
 
 def context(start: str, merge_base: str, head: str) -> tuple[list[str], str, str]:
@@ -122,11 +151,17 @@ def decision(event: dict[str, Any], metrics: dict[str, Any]) -> str:
     head, merge_base = metrics["head"], metrics["merge_base"]
     start = merge_base
     metrics["basis"] = "whole-pr"
-    if event["action"] == "synchronize":
-        previous = baseline(metrics["marker"])
-        if previous and git("merge-base", "--all", previous, head).strip() == previous:
-            start = metrics["since"] = previous
-            metrics["basis"] = "since-review"
+    if event["action"] in ("synchronize", "reopened"):
+        try:
+            previous = baseline(metrics["marker"])
+            if previous and load_revision(previous):
+                if git("merge-base", "--all", previous, merge_base).strip() == merge_base:
+                    start = metrics["since"] = previous
+                    metrics["basis"] = "since-review"
+            elif previous:
+                metrics["baseline_error"] = "missing-commit"
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            metrics["baseline_error"] = "missing-evidence"
     changed, delta, message = context(start, merge_base, head)
     if not delta:
         return "unchanged"

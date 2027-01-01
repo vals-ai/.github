@@ -45,6 +45,7 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "GITHUB_EVENT_PATH": "event",
         "GITHUB_OUTPUT": "output",
         "GITHUB_STEP_SUMMARY": "summary",
+        "GH_TOKEN": "github-read",
         "REVIEW_KEY": "test-key",
         "SHADOW": "false",
     }.items():
@@ -68,6 +69,8 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             {
                 "name": f"security-review-full-7-{base}",
                 "expired": False,
+                "id": 1,
+                "created_at": "2026-12-31T21:00:00Z",
                 "workflow_run": {"id": 1},
             }
         ],
@@ -157,6 +160,7 @@ def test_functional_edits_use_security_impact_policy(
 @pytest.mark.parametrize("action", ["opened", "reopened"])
 def test_first_review(history: dict[str, Any], action: str):
     history["event"]["action"] = action
+    history["artifacts"] = []
     result = run(history)
     assert not result["full"] and result["basis"] == "whole-pr"
     request, = history["requests"]
@@ -180,10 +184,17 @@ def test_requires_completed_matching_baseline(history: dict[str, Any], change: s
         history["previous"]["referenced_workflows"] = []
     if change == "rewrite":
         git("checkout", "-q", history["event"]["pull_request"]["base"]["sha"])
+        commit("code.py", "reworked")
         history["event"]["pull_request"]["head"]["sha"] = commit("new.md", "rewritten")
     result = run(history)
-    assert result["basis"] == "whole-pr" and "since" not in result
-    assert result["comparison_base"] == history["event"]["pull_request"]["base"]["sha"]
+    if change == "rewrite":
+        assert result["basis"] == "since-review"
+        assert result["since"] == history["previous"]["head_sha"]
+        delta = json.loads(history["requests"][0]["messages"][0]["content"])["unreviewed_diff"]
+        assert "new.md" in delta and "code.py" in delta
+    else:
+        assert result["basis"] == "whole-pr" and "since" not in result
+        assert result["comparison_base"] == history["event"]["pull_request"]["base"]["sha"]
     assert len(history["requests"]) == 1
 
 
@@ -280,3 +291,63 @@ def test_large_text_shadow_keeps_production_review(
     assert result["full"] and result["decision"] == "needs-context"
     assert result["compare"] is eligible
     assert not history["requests"]
+
+
+def test_reopen_identical_tree_is_free(history: dict[str, Any]):
+    history["event"]["action"] = "reopened"
+    history["event"]["pull_request"]["head"]["sha"] = history["previous"]["head_sha"]
+    result = run(history)
+    assert result["decision"] == "unchanged" and not result["compare"]
+    assert not history["requests"] and not result["full"]
+
+
+def test_out_of_order_markers_use_latest_success(history: dict[str, Any]):
+    artifact = history["artifacts"][0]
+    history["artifacts"] = [
+        dict(artifact, id=2, workflow_run={"id": 2}),
+        dict(artifact, id=3, created_at="2026-12-31T22:00:00Z"),
+    ]
+    result = run(history)
+    assert result["since"] == history["previous"]["head_sha"]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_missing_commit_triages_full_diff(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, timeout: bool
+):
+    history["previous"]["head_sha"] = "f" * 40
+    process = subprocess.run
+    attempts = []
+
+    def execute(command: list[str], **kwargs: Any) -> Any:
+        if "fetch" not in command:
+            return process(command, **kwargs)
+        attempts.append(command)
+        assert command[-2:] == ["https://github.com/org/repo.git", "f" * 40]
+        assert set(kwargs["env"]) == {"PATH", "HOME", "GH_TOKEN"}
+        if timeout:
+            raise subprocess.TimeoutExpired(command, 30)
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(subprocess, "run", execute)
+    result = run(history)
+    assert len(attempts) == 1 and result["baseline_error"] == "missing-commit"
+    assert result["decision"] == "skip" and result["basis"] == "whole-pr"
+    message = json.loads(history["requests"][0]["messages"][0]["content"])
+    assert "code.py" in message["unreviewed_diff"]
+
+
+def test_rewritten_identical_tree_is_free(history: dict[str, Any]):
+    git("checkout", "-q", history["previous"]["head_sha"])
+    git("commit", "--amend", "-qm", "new title")
+    head = git("rev-parse", "HEAD")
+    assert head != history["previous"]["head_sha"]
+    history["event"]["pull_request"]["head"]["sha"] = head
+    result = run(history)
+    assert result["decision"] == "unchanged"
+    assert not history["requests"] and not result["full"] and not result["compare"]
+
+
+def test_untrusted_revision_never_reaches_git(history: dict[str, Any]):
+    history["previous"]["head_sha"] = "--config"
+    assert run(history)["basis"] == "whole-pr"

@@ -1,0 +1,94 @@
+"""Compare structured bot reports from the same pull request."""
+
+import re
+from collections.abc import Iterable
+from typing import Any
+
+REPORT = re.compile(
+    r"🤖 \*\*Security Issue: (HIGH|MEDIUM) · ([a-z-]+)\*\*\n\n"
+    r"(?:    ([^\n]+) \(check location\)\n)?"
+    r"    ([^\n]+)\n    Recommendation: ([^\n]+)"
+)
+GENERIC = set(
+    "about after again allows also before being change check could default does each "
+    "ensure even file from have into issue more must only other should that their there "
+    "these they this through using when where which will with without would".split()
+)
+
+
+def parse(item: dict[str, Any], inline: bool) -> Iterable[dict[str, Any]]:
+    user = item["user"]
+    if (
+        not user or user["id"] != 41898282 or user["login"] != "github-actions[bot]"
+        or item.get("in_reply_to_id") or not item["body"]
+    ):
+        return
+    body = item["body"].replace("\r\n", "\n")
+    parts = [body] if inline else re.split(r"\n\n(?=🤖 \*\*Security Issue: )", body)
+    for part in parts:
+        match = REPORT.fullmatch(part)
+        if not match:
+            continue
+        severity, category, file, description, recommendation = match.groups()
+        if (inline and file) or (not inline and not file):
+            continue
+        yield {
+            "file": item["path"] if inline else file,
+            "line": (item["line"] or item["original_line"]) if inline else None,
+            "severity": severity, "category": category, "description": description,
+            "recommendation": recommendation, "hunk": item.get("diff_hunk", ""),
+            "id": item["id"], "inline": inline,
+            "anchored": inline and item["line"] is not None,
+        }
+
+
+def words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9_]{4,}", text.casefold())) - GENERIC
+
+
+def entry(hunk: str) -> tuple[str, str] | None:
+    ecosystem = directory = ""
+    for line in hunk.splitlines():
+        if line.startswith(("+", " ")):
+            key, _, value = line[1:].strip().removeprefix("- ").partition(":")
+            if key == "package-ecosystem":
+                ecosystem, directory = value.strip(), ""
+            elif key == "directory":
+                directory = value.strip()
+    return (ecosystem, directory) if ecosystem and directory else None
+
+
+def same_issue(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    if old["category"] != new["category"] or old["file"] != new["file"]:
+        return False
+    if old["severity"] == "MEDIUM" and new["severity"] == "HIGH":
+        return False
+    before, after = old["description"], new["description"]
+    nearby = old["line"] and abs(old["line"] - new["line"]) <= 3
+    if new["file"] in {".github/dependabot.yml", ".github/dependabot.yaml"}:
+        a, b = entry(old["hunk"]), entry(new["hunk"])
+        if a and b:
+            if a != b:
+                return False
+            if (
+                new["category"] == "supply-chain"
+                and "cooldown" in words(before) & words(after)
+                and "cooldown" in words(old["recommendation"]) & words(new["recommendation"])
+            ):
+                return True
+    if old.get("anchored", True) and old["line"] != new["line"]:
+        return False
+    if old["line"] and not nearby:
+        return False
+    if before.casefold() == after.casefold():
+        return True
+    if not nearby:
+        return False
+    literals = r"`([^`]+)`"
+    prior_ids, new_ids = set(re.findall(literals, before)), set(re.findall(literals, after))
+    if prior_ids and new_ids and prior_ids != new_ids:
+        return False
+    left, right = words(before), words(after)
+    common = len(left & right)
+    shared_fix = words(old["recommendation"]) & words(new["recommendation"])
+    return common >= 4 and 4 * common >= len(left) + len(right) and len(shared_fix) >= 2

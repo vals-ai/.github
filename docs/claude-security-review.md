@@ -18,10 +18,12 @@ Human same-repository PRs, including drafts, trigger on open, reopen and
 synchronize. A new push cancels the prior run. The workflow waits 90 seconds
 on pushes, then verifies the open PR head and current author write access.
 
-On pushes the workflow checks GitHub metadata for a successful full review
-of the same PR, merge base, workflow and pinned primary revision. A verified
-ancestor starts the cumulative unreviewed diff. Without one, triage starts at
-the merge base. Skips, silent audits and cancelled reviews never advance it.
+Pushes and reopens use recent successful full reviews of the same PR, merge
+base, workflow and pinned primary revision. The workflow sorts the markers
+by time and compares the last verified tree to the current one. After a
+rewrite it can fetch the verified commit by ID without checking it out.
+Unavailable evidence restarts triage at the merge base. Skips, silent audits
+and cancelled reviews never advance the baseline.
 An empty diff needs no review. A manual rerun requests a full review.
 
 Selected boundary paths, binary or mode changes, large inputs and inconclusive
@@ -42,6 +44,13 @@ It verifies the revision, validates paths against all pages of the PR file list
 and anchors comments on added lines. Findings without a matching line appear
 in the review summary. Model prose is rendered as inert text. Only a COMMENT
 review is permitted. Treat its contents as untrusted advice.
+
+The publisher checks earlier bot comments and review summaries, including
+resolved and outdated discussions. It compares individual reports by path,
+location, category and issue text. Severity increases remain eligible.
+Recurring findings stay in results with prior discussion links in the job
+summary. The publication artifact records which finding indices were posted
+or repeated. No prior conversation is sent to a model.
 
 ## Compare decisions
 
